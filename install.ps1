@@ -5,7 +5,7 @@
     [string]$Token = ""
 )
 $ErrorActionPreference = "Stop"
-$repoRaw = "https://raw.githubusercontent.com/USER/phonebox-yandex-music/main"
+$repoRaw = "https://raw.githubusercontent.com/narkonimi/phonebox-yandex-music/main"
 $installDir = "$env:LOCALAPPDATA\PhoneBoxYandexMusic"
 $ymWatchDst = "$env:USERPROFILE\ym_watch.py"
 $ymCmdDst   = "$env:USERPROFILE\ym_cmd.py"
