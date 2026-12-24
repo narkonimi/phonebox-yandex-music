@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  button { font: inherit; color: inherit; background: none; border: 0; -webkit-appearance: none; appearance: none; }
+  html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; }
+  body {
+    --vio: #7c3aed;
+    --vio-soft: #a78bfa;
+    --vio-line: rgba(124, 58, 237, 0.22);
+    --red: #ff3b6b;
+    container-type: size;
+    color: #eef2f6;
+    font-family: Roboto, "Segoe UI", system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  #idle {
+    width: 100%; height: 100%;
+    display: flex; align-items: center; justify-content: center;
+    color: #5b6472; font-size: 13px; text-align: center; padding: 8px;
+  }
+
+  #player {
+    width: 100%; height: 100%;
+    display: none;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: clamp(6px, 3cqh, 12px) clamp(8px, 2.5cqw, 14px);
+    gap: 2px;
+  }
+
+  .m-top {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    gap: clamp(8px, 3cqw, 14px);
+    align-items: center;
+  }
+
+  .art-wrap {
+    position: relative;
+    flex: 0 0 auto;
+    height: min(58cqh, 34cqw);
+    max-height: 100%;
+    aspect-ratio: 1;
+    border-radius: clamp(8px, 5cqh, 14px);
+    overflow: hidden;
+    background: linear-gradient(135deg, rgba(124, 58, 237, .42), rgba(255, 255, 255, .04));
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .45);
+  }
+  .art-wrap img {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    opacity: 0;
+    transition: opacity .5s;
+  }
+  .art-wrap img.on { opacity: 1; }
+  .art-ph {
+    position: absolute; inset: 0;
+    display: grid; place-items: center;
+    font-size: clamp(18px, 16cqh, 34px);
+    color: rgba(167, 139, 250, .55);
+    pointer-events: none;
+    transition: opacity .3s;
+  }
+  .art-wrap img.on + .art-ph { opacity: 0; }
+
+  .m-text {
+    flex: 1; min-width: 0;
+    display: flex; flex-direction: column;
+    justify-content: center; gap: 2px;
+  }
+  .m-app {
+    font-size: clamp(8px, 4cqh, 11px);
+    letter-spacing: .12em; text-transform: uppercase;
+    font-weight: 700; color: var(--vio-soft);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .m-title {
+    font-size: clamp(12px, 8cqh, 22px);
+    font-weight: 700; line-height: 1.2;
+    display: -webkit-box; -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical; overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+  .m-artist {
+    font-size: clamp(10px, 5.5cqh, 15px);
+    color: #8a94a3;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  .bar {
+    position: relative; height: 16px;
+    display: flex; align-items: center;
+    touch-action: manipulation; cursor: pointer; outline: none;
+  }
+  .bar::before {
+    content: ""; position: absolute;
+    left: 0; right: 0; height: 4px;
+    border-radius: 2px; background: var(--vio-line);
+  }
+  .fill {
+    position: relative; height: 4px;
+    border-radius: 2px; background: var(--vio);
+    width: 0; box-shadow: 0 0 8px rgba(124, 58, 237, .45);
+  }
+  .fill::after {
+    content: ""; position: absolute;
+    right: -5px; top: -3px;
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--vio);
+    box-shadow: 0 0 6px rgba(124, 58, 237, .6);
+    transition: transform .12s;
+  }
+  .bar:active .fill::after { transform: scale(1.6); }
+
+  .times {
+    display: flex; justify-content: space-between;
+    font-size: clamp(9px, 4.4cqh, 11px);
+    color: #8a94a3; margin-top: -4px;
+  }
+
+  .m-controls {
+    display: flex; align-items: center; justify-content: center;
+    gap: clamp(2px, 1.5cqw, 8px);
+  }
+  .ic {
+    width: clamp(30px, 10cqh, 42px);
+    height: clamp(30px, 10cqh, 42px);
+    flex: 0 0 auto; display: grid; place-items: center;
+    border-radius: 50%; color: var(--vio); cursor: pointer;
+    transition: transform .12s, background .2s, color .2s;
+    touch-action: manipulation;
+  }
+  .ic svg {
+    width: 62%; height: 62%;
+    fill: currentColor; pointer-events: none; display: block;
+  }
+  .ic:active { transform: scale(.88); background: rgba(124, 58, 237, .18); }
+
+  .ic.play {
+    width: clamp(38px, 13cqh, 56px);
+    height: clamp(38px, 13cqh, 56px);
+    background: rgba(124, 58, 237, .34);
+    border: 1px solid rgba(139, 92, 246, .65);
+    color: #ede9fe;
+    box-shadow: 0 4px 18px rgba(124, 58, 237, .42), inset 0 1px 0 rgba(255, 255, 255, .12);
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+  }
+  .ic.play svg { width: 48%; height: 48%; }
+  .ic.play:active {
+    transform: scale(.92);
+    background: rgba(124, 58, 237, .52);
+    border-color: rgba(167, 139, 250, .85);
+  }
+
+  .ic.like, .ic.dislike {
+    width: clamp(28px, 9cqh, 38px);
+    height: clamp(28px, 9cqh, 38px);
+    color: var(--vio);
+  }
+
+  .ic.like svg {
+    fill: none; stroke: currentColor; stroke-width: 2;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+  .ic.like .heart-filled {
+    fill: currentColor; stroke: none; display: none;
+  }
+  .ic.like.on .heart-outline { display: none; }
+  .ic.like.on .heart-filled { display: block; }
+  .ic.like.on { color: var(--red); }
+  .ic.like.on:active { background: rgba(255, 59, 107, .18); }
+
+  .ic.dislike svg {
+    fill: none; stroke: currentColor; stroke-width: 2;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+  .ic.dislike.tapped { color: var(--red); }
+  .ic.dislike.tapped:active { background: rgba(255, 59, 107, .18); }
+
+  .m-vol {
+    display: flex; align-items: center; gap: 8px;
+    padding: 0 4px; color: var(--vio); height: 22px;
+  }
+  .vol-icon { width: 16px; height: 16px; flex: 0 0 auto; fill: currentColor; }
+  .vol-slider {
+    -webkit-appearance: none; appearance: none;
+    flex: 1; height: 4px; border-radius: 2px;
+    background: linear-gradient(to right, var(--vio) var(--p, 50%), var(--vio-line) var(--p, 50%));
+    outline: none; cursor: pointer; padding: 0; margin: 0;
+  }
+  .vol-slider::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 14px; height: 14px;
+    border-radius: 50%; background: var(--vio);
+    box-shadow: 0 0 6px rgba(124, 58, 237, .5);
+    cursor: pointer; border: none;
+  }
+  .vol-slider::-moz-range-thumb {
+    width: 14px; height: 14px; border-radius: 50%;
+    background: var(--vio);
+    box-shadow: 0 0 6px rgba(124, 58, 237, .5);
+    cursor: pointer; border: none;
+  }
+  .vol-val {
+    font-size: 10px; color: #8a94a3;
+    min-width: 22px; text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  @container (max-aspect-ratio: 1 / 1) {
+    .m-top { flex-direction: column; align-items: center; gap: 6px; }
+    .art-wrap { height: auto; width: min(56cqw, 150px); max-height: none; }
+    .m-text { flex: 0 0 auto; align-items: center; text-align: center; width: 100%; }
+  }
+
+  @container (max-height: 95px) {
+    .m-app { display: none; }
+    .times { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="idle">Ничего не играет</div>
+
+<div id="player">
+  <div class="m-top">
+    <div class="art-wrap">
+      <img id="cover" alt="">
+      <div class="art-ph">♪</div>
+    </div>
+    <div class="m-text">
+      <div class="m-app">Яндекс Музыка</div>
+      <div class="m-title" id="title">—</div>
+      <div class="m-artist" id="artist">—</div>
+    </div>
+  </div>
+
+  <div class="bar" id="progressWrap">
+    <div class="fill" id="progressBar"></div>
+  </div>
+  <div class="times">
+    <span id="curTime">0:00</span>
+    <span id="durTime">0:00</span>
+  </div>
+
+  <div class="m-controls">
+    <button class="ic like" id="btnLike" aria-label="Нравится">
+      <svg class="heart-outline" viewBox="0 0 24 24"><path d="M19.5 12.572l-7.5 7.428-7.5-7.428A5 5 0 1 1 12 6.006a5 5 0 1 1 7.5 6.572"/></svg>
+      <svg class="heart-filled" viewBox="0 0 24 24"><path d="M19.5 12.572l-7.5 7.428-7.5-7.428A5 5 0 1 1 12 6.006a5 5 0 1 1 7.5 6.572z"/></svg>
+    </button>
+    <button class="ic" id="btnPrev" aria-label="Предыдущий">
+      <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+    </button>
+    <button class="ic play" id="btnPause" aria-label="Пауза">
+      <svg id="icPlay" viewBox="0 0 24 24" style="display:none"><path d="M8 5v14l11-7z"/></svg>
+      <svg id="icPause" viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+    </button>
+    <button class="ic" id="btnNext" aria-label="Следующий">
+      <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+    </button>
+    <button class="ic dislike" id="btnDislike" aria-label="Не нравится">
+      <svg viewBox="0 0 24 24">
+        <path d="M19.5 12.572l-7.5 7.428-7.5-7.428A5 5 0 1 1 12 6.006a5 5 0 1 1 7.5 6.572"/>
+        <path d="M12 6l-2 5 4 3-2 5"/>
+      </svg>
+    </button>
+  </div>
+
+  <div class="m-vol" id="volumeBlock" style="display:none">
+    <svg class="vol-icon" viewBox="0 0 24 24">
+      <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
+    </svg>
+    <input type="range" class="vol-slider" id="volumeSlider" min="0" max="100" step="1" value="50">
+    <span class="vol-val" id="volumeVal">50</span>
+  </div>
+</div>
+
+<script>
+(function() {
+  var KEY = 'yandex-music';
+  var idle = document.getElementById('idle');
+  var player = document.getElementById('player');
+  var cover = document.getElementById('cover');
+  var title = document.getElementById('title');
+  var artist = document.getElementById('artist');
+  var progressBar = document.getElementById('progressBar');
+  var progressWrap = document.getElementById('progressWrap');
+  var curTime = document.getElementById('curTime');
+  var durTime = document.getElementById('durTime');
+  var icPlay = document.getElementById('icPlay');
+  var icPause = document.getElementById('icPause');
+  var btnPause = document.getElementById('btnPause');
+  var btnLike = document.getElementById('btnLike');
+  var btnDislike = document.getElementById('btnDislike');
+  var volumeBlock = document.getElementById('volumeBlock');
+  var volumeSlider = document.getElementById('volumeSlider');
+  var volumeVal = document.getElementById('volumeVal');
+
+  function callRun(id, value) {
+    if (!window.phonebox) return null;
+    if (typeof phonebox.run !== 'function') return null;
+    try {
+      if (typeof value === 'undefined') return phonebox.run(id);
+      return phonebox.run(id, value);
+    } catch (e) { return null; }
+  }
+
+  var baseProgress = 0;
+  var baseTime = Date.now();
+  var duration = 0;
+  var isPlaying = false;
+  var lastTitle = '';
+  var lastArtist = '';
+  var suppressResetUntil = 0;
+  var lastImgSent = '';
+  var likeSuppressUntil = 0;
+  var volumeEverShown = false;
+  var volumeDragging = false;
+  var volumeSuppressUntil = 0;
+  var lastVolumeShown = -2;
+  var volumeSendTimer = null;
+
+  function fmt(ms) {
+    if (!ms || ms < 0) return '0:00';
+    var s = Math.floor(ms / 1000);
+    var m = Math.floor(s / 60);
+    var r = s % 60;
+    return m + ':' + (r < 10 ? '0' : '') + r;
+  }
+
+  // Универсальный fixCover: работает с любым доменом и любой схемой
+  function fixCover(url) {
+    if (!url) return '';
+    if (url.indexOf('data:') === 0) return url;
+    var fixed = url.replace(/%%/g, 'orig');
+    if (fixed.indexOf('http') === 0) return fixed;
+    if (fixed.indexOf('//') === 0) return 'https:' + fixed;
+    return 'https://' + fixed;
+  }
+
+  cover.addEventListener('load', function() { cover.classList.add('on'); });
+  cover.addEventListener('error', function() { cover.classList.remove('on'); });
+
+  function setVolumeDisplay(v) {
+    v = Math.max(0, Math.min(100, v));
+    volumeSlider.value = v;
+    volumeSlider.style.setProperty('--p', v + '%');
+    volumeVal.textContent = v;
+  }
+
+  function updateProgress() {
+    var cur = baseProgress;
+    if (isPlaying) cur += Date.now() - baseTime;
+    if (duration > 0 && cur > duration) cur = duration;
+    if (cur < 0) cur = 0;
+    var pct = duration > 0 ? (cur / duration) * 100 : 0;
+    progressBar.style.width = pct + '%';
+    curTime.textContent = fmt(cur);
+    durTime.textContent = duration > 0 ? fmt(duration) : '—:—';
+  }
+
+  function render(data) {
+    if (!data || !data.title) {
+      idle.style.display = 'flex';
+      player.style.display = 'none';
+      lastTitle = '';
+      lastArtist = '';
+      lastImgSent = '';
+      return;
+    }
+    idle.style.display = 'none';
+    player.style.display = 'flex';
+
+    var newTrack = (data.title !== lastTitle) || ((data.artist || '') !== lastArtist);
+    lastTitle = data.title;
+    lastArtist = data.artist || '';
+
+    title.textContent = data.title || '—';
+    artist.textContent = data.artist || '—';
+
+    if (data.img) {
+      var url = fixCover(data.img);
+      if (url && url !== lastImgSent) {
+        lastImgSent = url;
+        cover.classList.remove('on');
+        cover.src = url;
+      }
+    } else if (newTrack) {
+      cover.classList.remove('on');
+    }
+
+    if (data.duration_ms && data.duration_ms > 0) duration = data.duration_ms;
+    isPlaying = (data.playing === true);
+
+    var now = Date.now();
+    if (newTrack) {
+      baseProgress = (typeof data.progress_ms === 'number') ? data.progress_ms : 0;
+      baseTime = now;
+      suppressResetUntil = 0;
+    } else if (typeof data.progress_ms === 'number' && data.progress_ms >= 0) {
+      if (now < suppressResetUntil) {
+        // после seek: не откатываем ползунок
+      } else {
+        var expected = baseProgress + (isPlaying ? (now - baseTime) : 0);
+        if (Math.abs(data.progress_ms - expected) > 1000) {
+          baseProgress = data.progress_ms;
+          baseTime = now;
+        }
+      }
+    }
+
+    if (isPlaying) {
+      icPlay.style.display = 'none';
+      icPause.style.display = '';
+    } else {
+      icPlay.style.display = '';
+      icPause.style.display = 'none';
+    }
+
+    if (typeof data.liked === 'boolean' && now > likeSuppressUntil) {
+      if (data.liked) btnLike.classList.add('on');
+      else btnLike.classList.remove('on');
+    }
+
+    if (typeof data.volume === 'number') {
+      if (data.volume >= 0) {
+        volumeEverShown = true;
+        volumeBlock.style.display = 'flex';
+        if (!volumeDragging && now > volumeSuppressUntil && data.volume !== lastVolumeShown) {
+          lastVolumeShown = data.volume;
+          setVolumeDisplay(data.volume);
+        }
+      } else if (!volumeEverShown) {
+        volumeBlock.style.display = 'none';
+      }
+    }
+
+    updateProgress();
+  }
+
+  function onPush(map) {
+    if (!window.phonebox) return;
+    var p = map || (phonebox.data && phonebox.data.push) || {};
+    var d = p[KEY];
+    var payload = null;
+    if (d && d.data && d.data.value) payload = d.data.value;
+    else if (d && d.value) payload = d.value;
+    else if (d && d.title) payload = d;
+    render(payload);
+  }
+
+  if (window.phonebox && typeof phonebox.on === 'function') {
+    phonebox.on('push', onPush);
+  }
+  try { onPush(); } catch (e) {}
+  setVolumeDisplay(parseInt(volumeSlider.value, 10));
+  setInterval(updateProgress, 80);
+  setInterval(function() { try { onPush(); } catch (e) {} }, 500);
+
+  document.getElementById('btnPrev').addEventListener('click', function() { callRun('ym-prev'); });
+  btnPause.addEventListener('click', function() { callRun('ym-toggle'); });
+  document.getElementById('btnNext').addEventListener('click', function() { callRun('ym-next'); });
+
+  btnLike.addEventListener('click', function() {
+    var wasOn = btnLike.classList.contains('on');
+    callRun('ym-like');
+    if (wasOn) btnLike.classList.remove('on');
+    else btnLike.classList.add('on');
+    likeSuppressUntil = Date.now() + 15000;
+  });
+
+  btnDislike.addEventListener('click', function() {
+    callRun('ym-dislike');
+    btnDislike.classList.add('tapped');
+    setTimeout(function() { btnDislike.classList.remove('tapped'); }, 1800);
+  });
+
+  progressWrap.addEventListener('click', function(e) {
+    if (duration <= 0) return;
+    var rect = progressWrap.getBoundingClientRect();
+    var x = e.clientX - rect.left;
+    if (x < 0) x = 0;
+    if (x > rect.width) x = rect.width;
+    var percent = Math.round((x / rect.width) * 100);
+    baseProgress = (percent / 100) * duration;
+    baseTime = Date.now();
+    suppressResetUntil = Date.now() + 1500;
+    updateProgress();
+    callRun('ym-seek', percent);
+  });
+
+  volumeSlider.addEventListener('input', function() {
+    volumeDragging = true;
+    var v = parseInt(volumeSlider.value, 10);
+    volumeSlider.style.setProperty('--p', v + '%');
+    volumeVal.textContent = v;
+    if (volumeSendTimer) clearTimeout(volumeSendTimer);
+    volumeSendTimer = setTimeout(function() {
+      callRun('ym-volume', v);
+      lastVolumeShown = v;
+      volumeSuppressUntil = Date.now() + 2500;
+      volumeDragging = false;
+    }, 120);
+  });
+
+  volumeSlider.addEventListener('change', function() {
+    if (volumeSendTimer) {
+      clearTimeout(volumeSendTimer);
+      volumeSendTimer = null;
+    }
+    var v = parseInt(volumeSlider.value, 10);
+    callRun('ym-volume', v);
+    lastVolumeShown = v;
+    volumeSuppressUntil = Date.now() + 2500;
+    volumeDragging = false;
+  });
+
+  volumeSlider.addEventListener('touchend', function() {
+    volumeSuppressUntil = Date.now() + 2500;
+  });
+})();
+</script>
+</body>
+</html>
