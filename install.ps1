@@ -47,13 +47,6 @@ function Write-Info([string]$Text) { Write-Host "    $Text" }
 function Write-Ok([string]$Text) { Write-Host "    OK  $Text" -ForegroundColor Green }
 function Write-Caution([string]$Text) { Write-Host "    !   $Text" -ForegroundColor Yellow }
 
-function Get-TempDir {
-    $d = Join-Path ([System.IO.Path]::GetTempPath()) ("pb-ym-" + [System.Guid]::NewGuid().ToString("N").Substring(0,8))
-    New-Item -ItemType Directory -Path $d -Force | Out-Null
-    return $d
-}
-
-# Запуск нативной программы без падения PS на stderr (pip/python всегда пишут туда)
 function Invoke-Native {
     param(
         [Parameter(Mandatory=$true)][string]$File,
@@ -92,7 +85,6 @@ function Find-Python {
         }
     }
     foreach ($c in $cands) { return $c }
-    # py launcher
     $py = (Get-Command py -ErrorAction SilentlyContinue | Select-Object -First 1).Source
     if ($py) {
         $r = Invoke-Native -File $py -Arguments @("-c", "import sys; print(sys.executable)") -Silent
@@ -102,7 +94,6 @@ function Find-Python {
             if ($c -and (Test-Path $c) -and $c -notlike "*WindowsApps*") { return $c }
         }
     }
-    # where.exe python
     $whereOut = & where.exe python 2>$null
     foreach ($line in $whereOut) {
         $line = "$line".Trim()
@@ -178,6 +169,10 @@ function Uninstall-Ym {
     Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -like "*ym_watch.py*" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    # старый VBS (от прежних версий установщика) — больше не нужен
+    $oldVbs = Join-Path $installDir "start_watch.vbs"
+    if (Test-Path $oldVbs) { Remove-Item $oldVbs -Force -ErrorAction SilentlyContinue }
+
     $backup = Join-Path $installDir "config.json.bak"
     if (Test-Path $backup) {
         Get-Process -Name PhoneBoxAgent -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -232,7 +227,7 @@ function Install-Ym {
     if (-not (Test-Path $cfgPath)) { throw "Не найден $cfgPath" }
     Write-Ok "Порт $agentPort, конфиг на месте"
 
-    # 4. Исходники (всегда с GitHub — при iex локальных файлов нет)
+    # 4. Исходники
     Write-Step "Скачиваю файлы с GitHub"
     $ymWatchSrc = Get-Remote "ym_watch.py"
     $ymCmdSrc   = Get-Remote "ym_cmd.py"
@@ -253,7 +248,6 @@ function Install-Ym {
     }
 
     if (-not $tokenVerified) {
-        # Существующий токен в ym_watch.py?
         $existing = $null
         if (Test-Path $ymWatchDst) {
             $m = Select-String -Path $ymWatchDst -Pattern 'TOKEN\s*=\s*"([^"]+)"' | Select-Object -First 1
@@ -457,17 +451,26 @@ print(f"PATCH OK: +{added_a} actions, +{added_s} shortcuts, widget={status}")
         Write-Caution "$agent не найден — запусти PhoneBox вручную"
     }
 
-    # 9. Scheduled task
-    $vbs = Join-Path $installDir "start_watch.vbs"
-    $vbsContent = "CreateObject(""WScript.Shell"").Run """"""$pyw"" """"$ymWatchDst"""""", 0, False"
-    Set-Content -Path $vbs -Value $vbsContent -Encoding ASCII
+    # 9. Scheduled Task — напрямую pythonw.exe, без VBS-обёртки.
+    # Автовосстановление при падении, без лимита времени, не запускать второй экземпляр.
+    Write-Step "Настраиваю автозапуск (Task Scheduler)"
+    # удалить старый VBS от прежних версий установщика
+    $oldVbs = Join-Path $installDir "start_watch.vbs"
+    if (Test-Path $oldVbs) { Remove-Item $oldVbs -Force -ErrorAction SilentlyContinue }
 
-    $action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$vbs`""
+    $action = New-ScheduledTaskAction -Execute $pyw -Argument "`"$ymWatchDst`""
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
     $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit 0
+    $settings = New-ScheduledTaskSettingsSet `
+        -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries `
+        -StartWhenAvailable `
+        -RestartCount 999 `
+        -RestartInterval (New-TimeSpan -Minutes 1) `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-    Write-Ok "Задача: $taskName"
+    Write-Ok "Задача: $taskName (перезапуск при падении через 1 мин, без лимита времени)"
 
     # 10. Запуск ym_watch.py
     Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
@@ -486,7 +489,6 @@ print(f"PATCH OK: +{added_a} actions, +{added_s} shortcuts, widget={status}")
     Write-Info "Удалить: & ([scriptblock]::Create((irm $repoRaw/install.ps1))) -Uninstall"
 }
 
-# Всё в try/catch: при iex exit закрыл бы консоль, поэтому только throw
 try {
     if ($Uninstall) {
         Uninstall-Ym
