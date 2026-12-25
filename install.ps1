@@ -13,14 +13,60 @@ $widgetDst  = "$env:USERPROFILE\widget.html"
 $cfgPath    = "$env:APPDATA\PhoneBox\config.json"
 $taskName   = "PhoneBox Yandex Music"
 
+# Обёртка для нативных программ: временно отключает ErrorActionPreference,
+# потому что Python/pip пишут в stderr (это нормально, но PS считает это ошибкой)
+function Run-Native {
+    param(
+        [Parameter(Mandatory=$true)][string]$Exe,
+        [Parameter(Mandatory=$true)][string[]]$Arguments,
+        [switch]$Silent
+    )
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $out = ""
+    $rc = 1
+    try {
+        if ($Silent) {
+            $out = & $Exe @Arguments 2>$null | Out-String
+        } else {
+            $out = & $Exe @Arguments 2>&1 | Out-String
+        }
+        $rc = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    return [pscustomobject]@{ Output = $out.Trim(); ExitCode = $rc }
+}
+
 function Find-Python {
     $cands = @()
-    foreach ($pat in @("$env:LOCALAPPDATA\Python\pythoncore-*\python.exe", "$env:LOCALAPPDATA\Python\bin\python.exe", "$env:ProgramFiles\Python*\python.exe", "${env:ProgramFiles(x86)}\Python*\python.exe")) {
-        Get-ChildItem $pat -ErrorAction SilentlyContinue | ForEach-Object { $cands += $_.FullName }
+    foreach ($pat in @(
+        "$env:LOCALAPPDATA\Programs\Python\Python*\python.exe",
+        "$env:LOCALAPPDATA\Python\pythoncore-*\python.exe",
+        "$env:LOCALAPPDATA\Python\bin\python.exe",
+        "$env:ProgramFiles\Python*\python.exe",
+        "${env:ProgramFiles(x86)}\Python*\python.exe",
+        "C:\Python*\python.exe"
+    )) {
+        Get-ChildItem $pat -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($_.FullName -notlike "*WindowsApps*") { $cands += $_.FullName }
+        }
     }
-    foreach ($c in $cands) {
-        if ($c -like "*WindowsApps*") { continue }
-        return $c
+    foreach ($c in $cands) { return $c }
+    # py launcher
+    $py = (Get-Command py -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    if ($py) {
+        $r = Run-Native -Exe $py -Arguments @("-c", "import sys; print(sys.executable)") -Silent
+        if ($r.ExitCode -eq 0 -and $r.Output) {
+            $c = $r.Output.Trim().Split("`n")[-1].Trim()
+            if ($c -and (Test-Path $c) -and $c -notlike "*WindowsApps*") { return $c }
+        }
+    }
+    # where.exe python
+    $whereOut = & where.exe python 2>$null
+    foreach ($line in $whereOut) {
+        $line = "$line".Trim()
+        if ($line -and (Test-Path $line) -and $line -notlike "*WindowsApps*") { return $line }
     }
     return $null
 }
@@ -38,11 +84,15 @@ function Get-Local { param($name)
     return (Invoke-WebRequest "$repoRaw/$name" -UseBasicParsing).Content
 }
 
-# Проверка токена через API. Возвращает объект: @{ ok = $true/$false; login = '...'; err = '...' }
 function Test-YmToken {
     param([string]$tok, [string]$pyExe)
     $result = [pscustomobject]@{ ok = $false; login = ""; err = "" }
-    $checkFile = Join-Path $env:TEMP "ym_token_check_$PID_$(Get-Random).py"
+
+    # Надёжный временный файл: через .NET, без $env:TEMP и без $PID_
+    $tmpDir = [System.IO.Path]::GetTempPath()
+    $tmpName = "ym_token_" + [System.Guid]::NewGuid().ToString("N").Substring(0, 8) + ".py"
+    $checkFile = [System.IO.Path]::Combine($tmpDir, $tmpName)
+
     $checkCode = @'
 import os, sys
 from yandex_music import Client
@@ -56,31 +106,33 @@ except Exception as e:
     print(f"ERR:{type(e).__name__}:{e}")
     sys.exit(1)
 '@
-    Set-Content -Path $checkFile -Value $checkCode -Encoding UTF8
+
+    try {
+        Set-Content -LiteralPath $checkFile -Value $checkCode -Encoding UTF8 -ErrorAction Stop
+    } catch {
+        $result.err = "не удалось создать временный файл: $($_.Exception.Message)"
+        return $result
+    }
+
     $oldToken = $env:YM_TOKEN
     $env:YM_TOKEN = $tok
     try {
-        $out = & $pyExe $checkFile 2>&1
-        $exit = $LASTEXITCODE
-    } catch {
-        $out = @("ERR:launch:$_")
-        $exit = 1
+        $r = Run-Native -Exe $pyExe -Arguments @($checkFile)
     } finally {
         if ($null -eq $oldToken) { Remove-Item Env:\YM_TOKEN -ErrorAction SilentlyContinue }
         else { $env:YM_TOKEN = $oldToken }
-        Remove-Item $checkFile -ErrorAction SilentlyContinue
+        try { Remove-Item -LiteralPath $checkFile -Force -ErrorAction Stop } catch { }
     }
-    $text = ($out | Out-String).Trim()
-    if ($exit -eq 0 -and $text -match 'LOGIN:(\S+)') {
+
+    if ($r.ExitCode -eq 0 -and $r.Output -match 'LOGIN:(\S+)') {
         $result.ok = $true
         $result.login = $Matches[1]
     } else {
         $result.ok = $false
-        if ($text -match 'ERR:([^\r\n]+)') { $result.err = $Matches[1] } else { $result.err = $text }
+        if ($r.Output -match 'ERR:([^\r\n]+)') { $result.err = $Matches[1] } else { $result.err = $r.Output }
     }
     return $result
 }
-
 if ($Uninstall) {
     Write-Host "Удаляю..." -ForegroundColor Cyan
     Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
@@ -115,11 +167,17 @@ Write-Host "Python: $py"
 
 # 2. Пакеты
 Write-Host "Проверяю пакеты..." -ForegroundColor Cyan
-& $py -c "import yandex_music, winrt.windows.media.control, winrt.windows.storage.streams, pycaw, comtypes" 2>$null
-if ($LASTEXITCODE -ne 0) {
+$chk = Run-Native -Exe $py -Arguments @("-c", "import yandex_music, winrt.windows.media.control, winrt.windows.storage.streams, pycaw, comtypes") -Silent
+if ($chk.ExitCode -ne 0) {
     Write-Host "Ставлю пакеты (1-2 мин)..." -ForegroundColor Cyan
-    & $py -m pip install --quiet --upgrade "yandex-music" "winrt-Windows.Media.Control" "winrt-Windows.Foundation" "winrt-Windows.Foundation.Collections" "winrt-Windows.Storage.Streams" "pycaw" "comtypes"
-    if ($LASTEXITCODE -ne 0) { Write-Host "Ошибка pip install" -ForegroundColor Red; exit 1 }
+    $pipr = Run-Native -Exe $py -Arguments @("-m", "pip", "install", "--quiet", "--upgrade",
+        "yandex-music", "winrt-Windows.Media.Control", "winrt-Windows.Foundation",
+        "winrt-Windows.Foundation.Collections", "winrt-Windows.Storage.Streams", "pycaw", "comtypes")
+    if ($pipr.ExitCode -ne 0) {
+        Write-Host "Ошибка pip install." -ForegroundColor Red
+        Write-Host $pipr.Output -ForegroundColor DarkRed
+        exit 1
+    }
 }
 Write-Host "Пакеты OK."
 
@@ -138,13 +196,12 @@ $ymWatchSrc = Get-Local "ym_watch.py"
 $ymCmdSrc   = Get-Local "ym_cmd.py"
 $widgetSrc  = Get-Local "widget.html"
 
-# 5. Токен — с обязательной проверкой
+# 5. Токен
 $oauthUrl = "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d"
 $token = $Token
 $tokenVerified = $false
 
 if ($token) {
-    # Токен передан параметром — проверяем и всё
     Write-Host "Проверяю переданный токен..." -ForegroundColor Cyan
     $check = Test-YmToken -tok $token -pyExe $py
     if ($check.ok) {
@@ -152,7 +209,6 @@ if ($token) {
         $tokenVerified = $true
     } else {
         Write-Host "✗ Токен НЕ рабочий: $($check.err)" -ForegroundColor Red
-        Write-Host "Установка прервана. Убери параметр -Token или передай корректный токен." -ForegroundColor Red
         exit 1
     }
 }
@@ -161,7 +217,6 @@ if (-not $tokenVerified) {
     Write-Host ""
     Write-Host "=== Токен Яндекс.Музыки ===" -ForegroundColor Yellow
 
-    # Проверяем существующий токен в ym_watch.py
     $existing = $null
     if (Test-Path $ymWatchDst) {
         $m = Select-String -Path $ymWatchDst -Pattern 'TOKEN\s*=\s*"([^"]+)"' | Select-Object -First 1
@@ -188,7 +243,6 @@ if (-not $tokenVerified) {
     }
 
     while (-not $tokenVerified) {
-        # Спрашиваем y/n
         $hasToken = (Read-Host "У вас есть токен Яндекс.Музыки? Введите y (есть) или n (получить)").Trim()
         while ($hasToken -notin @('y','Y','n','N','да','нет','д','н')) {
             $hasToken = (Read-Host "Нужно ввести y или n").Trim()
@@ -221,17 +275,13 @@ if (-not $tokenVerified) {
             Write-Host ""
         }
 
-        # Ввод + проверка
-        $attempt = 0
         while (-not $tokenVerified) {
-            $attempt++
             $raw = Read-Host "Вставь токен (Ctrl+V / правый клик → Вставить, потом Enter)"
             $tok = $raw.Trim()
             if (-not $tok) {
                 Write-Host "Пусто. Попробуй ещё раз." -ForegroundColor Yellow
                 continue
             }
-            # Чистим случайные пробелы/кавычки
             if ($tok -match '\s') {
                 Write-Host "⚠ В токене были пробелы — убрал." -ForegroundColor Yellow
                 $tok = $tok -replace '\s', ''
@@ -260,7 +310,7 @@ if (-not $tokenVerified) {
                     exit 1
                 }
                 Write-Host ""
-                break  # выходим из ввода, чтобы снова спросить y/n (вдруг ему нужна ссылка)
+                break
             }
         }
     }
@@ -268,9 +318,8 @@ if (-not $tokenVerified) {
 
 Write-Host "Токен принят." -ForegroundColor Green
 
-# Подставляем токен
+# Подставляем токен ТОЛЬКО в ym_watch.py (в ym_cmd.py токена нет)
 $ymWatchSrc = $ymWatchSrc -replace 'TOKEN\s*=\s*"[^"]*"', "TOKEN = `"$token`""
-$ymCmdSrc   = $ymCmdSrc   -replace 'TOKEN\s*=\s*"[^"]*"', "TOKEN = `"$token`""
 
 # 6. Копирование файлов
 Set-Content -Path $ymWatchDst -Value $ymWatchSrc -Encoding UTF8
@@ -389,8 +438,9 @@ print(f"PATCH OK: +{added_a} actions, +{added_s} shortcuts, widget={status}")
 $patchFile = Join-Path $installDir "patch.py"
 Set-Content -Path $patchFile -Value $patchPy -Encoding UTF8
 $noRuleArg = if ($NoRule) { "1" } else { "0" }
-& $py $patchFile $cfgPath $pyw $ymCmdDst $widgetDst $noRuleArg
-if ($LASTEXITCODE -ne 0) {
+$patchRes = Run-Native -Exe $py -Arguments @($patchFile, $cfgPath, $pyw, $ymCmdDst, $widgetDst, $noRuleArg)
+Write-Host $patchRes.Output
+if ($patchRes.ExitCode -ne 0) {
     Write-Host "Ошибка патча, откатываю..." -ForegroundColor Red
     Copy-Item $backup $cfgPath -Force
     exit 1
